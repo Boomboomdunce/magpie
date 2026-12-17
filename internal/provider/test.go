@@ -200,18 +200,18 @@ func (p Provider) test(ctx context.Context) []Result {
 		sent := UpstreamName(p, model)
 		url, body := tiny(ctx, q, proto, sent)
 		ctx, body = asClient(ctx, client, proto, body, q.AsksWhole())
-		ctx, b := q.tested(p.loggedAs(ctx, q), sent, url, body)
+		ctx, b := q.tested(p.askedAs(ctx, q), sent, url, body)
 		return []Result{probe(ctx, q, proto, url, b, model, testWait)}
 	}
 	if p.isClaudeAccount() {
 		model := p.testModel(p, Anthropic)
 		q := p.routedTo(model)
-		return []Result{q.testClaude(p.loggedAs(ctx, q), model)}
+		return []Result{q.testClaude(p.askedAs(ctx, q), model)}
 	}
 	if p.testsTranslated() {
 		model := p.testModel(p, CodeAssist)
 		q := p.routedTo(model)
-		return []Result{q.testTranslated(p.loggedAs(ctx, q), model)}
+		return []Result{q.testTranslated(p.askedAs(ctx, q), model)}
 	}
 	var out []Result
 	for _, proto := range p.Speaks() {
@@ -233,7 +233,7 @@ func (p Provider) test(ctx context.Context) []Result {
 		}
 		sent := UpstreamName(p, model)
 		url, body := tiny(ctx, q, proto, sent)
-		ctx, b := q.tested(p.loggedAs(ctx, q), sent, url, body)
+		ctx, b := q.tested(p.askedAs(ctx, q), sent, url, body)
 		r := probe(ctx, q, proto, url, b, model, testWait)
 		// a model the vendor lists and serves this key on no account
 		// (sub2api's 404 "… is not supported by any configured account in
@@ -250,7 +250,7 @@ func (p Provider) test(ctx context.Context) []Result {
 			}
 			sent := UpstreamName(p, next)
 			url, body := tiny(ctx, q, proto, sent)
-			ctx, b := q.tested(p.loggedAs(ctx, q), sent, url, body)
+			ctx, b := q.tested(p.askedAs(ctx, q), sent, url, body)
 			r = probe(ctx, q, proto, url, b, next, testWait)
 		}
 		if le := (*catalog.ListError)(nil); model == "" && errors.As(listErr, &le) && le.Status == http.StatusUnauthorized {
@@ -769,7 +769,7 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 	// (AccountsFor; #4992, scutken: a newapi pool's grok-4.7, served by
 	// its third account alone, was asked of the first and failed 503 "no
 	// available channel" while real requests were answered)
-	var acct Provider
+	first, acct := p, Provider{}
 	if ref := testOnRef(ctx); ref != "" && p.Account != nil {
 		// the account the user picked to test (TestOn)
 		var found bool
@@ -788,7 +788,7 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 			return Result{Model: model, Error: AccountsBarred}
 		}
 	}
-	ctx, p = p.loggedAs(ctx, acct), acct
+	ctx, p = first.askedAs(ctx, acct), acct
 	if p.isClaudeAccount() {
 		return p.testClaude(ctx, model)
 	}
@@ -1022,10 +1022,15 @@ func (q Provider) routedTo(model string) Provider {
 	return q
 }
 
-// loggedAs is ctx with its test's row in the request log named for q,
-// the account the test asked, when that is another of p's than p (the
-// row says who answered, as the gateway's rows do).
-func (p Provider) loggedAs(ctx context.Context, q Provider) context.Context {
+// askedAs is ctx for a test that asks q, one of p's accounts or keys,
+// when that is another than p: its requests go through q's own proxy
+// (AccountProxies), as the gateway's do, not through the first account's
+// or key's that Test and TestModels set for p, and its row in the request
+// log is named for q (the row says who answered, as the gateway's rows do).
+func (p Provider) askedAs(ctx context.Context, q Provider) context.Context {
+	if q.ProxyChoice() != p.ProxyChoice() {
+		ctx = q.Via(ctx)
+	}
 	if q.Account == nil || p.Account != nil && q.Account.User == p.Account.User {
 		return ctx
 	}
